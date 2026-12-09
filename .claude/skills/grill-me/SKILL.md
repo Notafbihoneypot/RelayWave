@@ -26,4 +26,4 @@ Interview the user relentlessly about every aspect of the plan or design until y
 
 ## In this repository
 
-Before the first question, read `docs/DESIGN.md` (its "Open decisions" section is a ready list of unresolved branches) and the non-negotiables in `.claude/skills/podcast-decentralised-nostr/SKILL.md`. Treat those non-negotiables as settled: point out a conflict with them rather than reopening them, unless the user asks to.
+Before the first question, read `docs/DESIGN.md` and the non-negotiables in `.claude/skills/podcast-decentralised-nostr/SKILL.md`. Treat both as settled: point out a conflict with them rather than reopening them, unless the user asks to. When a grilling changes a decision, update `docs/DESIGN.md` in the same change.

@@ -1,158 +1,227 @@
-# RelayWave design notes: accounts, storage, migration, pricing
+# RelayWave design
 
-Status: proposal, November 2026. Nothing in this document is implemented unless it says so. It records the direction agreed during the security review so that later work has something to be checked against.
+Status: decided in December 2026, not built. Every rule below is a decision the code does not yet implement unless it says "built". It is the reference that later work is checked against; change it here first if a decision changes.
 
-Guiding constraints, in priority order:
+## 1. Principles
 
-1. RelayWave never holds personal information: no email, phone, name or card data.
+Constraints, in priority order:
+
+1. RelayWave never holds personal information: no email, phone, name or card data from creators or listeners.
 2. RelayWave never holds a user's private key in a form it can read.
-3. A creator can always leave, with listeners following, without asking permission.
+3. A creator can always leave, with listeners following, without asking permission, including if RelayWave shuts down.
 4. The price is competitive with ordinary podcast hosts.
 
-## 1. Accounts and login
+**The rule that follows from them: RelayWave runs its own servers, but never controls a show.** It can decide what its own disks store and serve. It cannot publish, edit, redirect, unpublish or reassign a show. Every section below applies this rule.
 
-Two separate things are easy to conflate. Keeping them apart is what makes the rest work.
+## 2. Who controls a show
 
-| | Identity | Account number |
-| --- | --- | --- |
-| What it is | A Nostr key pair | A random number, Mullvad style |
-| What it does | Signs episodes, feed claims, API requests | Holds paid time and the storage quota |
-| Who generates it | The user's browser or signer | The server |
-| What the server stores | The public key only | A hash only |
-| If it leaks | Attacker can publish as the creator | Attacker can spend the creator's paid time |
-| If it is lost | See "Lost key" below | Replace it with a backup code |
+### Keys
 
-### Identity
+- **Main key.** The show's Nostr identity. It signs episodes, show settings and API requests. Kept in the creator's signer: browser extension (NIP-07), Android signer (NIP-55) or remote signer (NIP-46, to be added).
+- **Guardian key.** Optional, chosen by the creator, kept offline. It can cancel delayed actions and replace the main key (below). Creators who skip it get no protection against a stolen main key, and the sign-up flow says so.
+- **New users** get a generated main key and must save a passphrase-encrypted backup (`ncryptsec`, NIP-49) before continuing. Seed phrases (NIP-06) are not offered: the Nostr NIP index marks them unrecommended.
 
-- **New users:** the browser generates a key and shows it once as a 12-word phrase (NIP-06). It also offers a passphrase-encrypted file (NIP-49, `ncryptsec`). The user confirms they saved one of the two before continuing.
-- **Existing Nostr users:** connect a signer. Browser extension (NIP-07) and Android signer (NIP-55) exist today; remote signers (NIP-46) should be added.
-- The server authenticates every write with a signed NIP-98 event, as it does now.
-- The server-side demo key behind `TEST_MODE` must not exist in any build that is reachable from outside a LAN.
+### No recovery by RelayWave
+
+A lost main key without a guardian key means the show can no longer be updated. RelayWave and its support cannot change that, and the sign-up screen says so in plain words.
+
+### All show state is signed
+
+Show metadata (NIP-F4 kind 10154), episodes (NIP-F4 kind 54), the redirect out, the guardian key, the alert accounts, and every pending, cancelled or completed delayed action are signed Nostr events.
+
+- The server stores and renders them. It refuses to render show state that is not signed by the show's current main key.
+- The events are published to relays, so anyone, including another host, can rebuild the feed without RelayWave.
+- Built today: episodes are signed kind 54 events. Show settings are saved through a signed request but stored unsigned, which this design replaces.
+
+### Delayed actions
+
+These take effect 7 days after the signed request, never immediately:
+
+- redirecting the feed out of RelayWave;
+- changing the feed's address;
+- deleting episodes or media in bulk;
+- adding, removing or changing the guardian key;
+- changing the alert accounts;
+- replacing the main key (guardian only).
+
+Ordinary publishing and editing of single episodes is immediate.
+
+Cancellation rules:
+
+- The guardian key can cancel any delayed action requested by the main key.
+- The main key can cancel a main-key replacement requested by the guardian.
+- Each request and cancellation is a public notice (section 2, Alerts).
+
+### Contests freeze the show
+
+If any delayed action is cancelled by the other key, the show enters a public **disputed** state:
+
+- nothing new is published and nothing is redirected;
+- existing episodes keep playing;
+- the feed and show page carry a dispute notice;
+- the freeze lifts only when the side that started the action withdraws it, or when both keys sign the same resolution.
+
+A thief with one key gains nothing, listeners keep what they have, and RelayWave decides nothing.
+
+### Alerts
+
+Every protection above depends on the creator noticing within 7 days, without email.
+
+- At sign-up the creator lists one or more **alert accounts**: Nostr accounts they read, such as their personal one.
+- Each delayed action sends a private message (NIP-17) to every alert account when it starts, after 3 days, and 1 day before it takes effect. Disputes, content blocks (section 6) and payment warnings (section 3) use the same channel.
+- Every show also has a public notice on its page and in its feed while anything is pending, and a public per-show security feed in RSS and Nostr form that anyone can follow.
+
+## 3. Accounts and payments
 
 ### Account number
 
-- Generated by the server, shown once, never emailed.
-- Use at least 128 bits of entropy. Mullvad's 16 digits are about 53 bits, which is only safe behind online rate limiting. This number is a bearer credential and should stay safe even if the database leaks, so store only a hash of it.
-- One account number can be linked to several public keys (several shows, or a team).
-- Linking a key to an account requires a signature from that key.
-
-### Backup codes
-
-- A small set of single-use codes, shown once at signup, stored hashed.
-- A backup code replaces a leaked or lost **account number**. It does not and cannot recover a Nostr key.
-- The signup screen says this in plain words. There is no support channel that can undo a lost key, and pretending otherwise would require holding the data this design refuses to hold.
-
-### Lost key
-
-Open decision. Two options:
-
-- **A. No recovery.** A lost key means the show can no longer be updated under that identity. Simple and honest. The creator starts a new identity and uses the exit redirect (section 4) to move listeners.
-- **B. Account-number re-pointing.** The account number may move a show to a new public key, after a waiting period (for example 14 days) and a public notice on the show's page and feed. This makes recovery possible, and it also makes the account number as powerful as the key.
-
-Recommendation: B, with the waiting period, because losing a show permanently to a lost phone is the more likely failure for real creators than account-number theft.
+- A random number generated by the server, shown once and never sent anywhere. It holds paid time and plan limits, and nothing else.
+- It has no power over any show (section 2). A leaked account number can spend paid time; it can never take a show.
+- At least 128 bits of entropy; only a hash is stored. Linking a main key to an account requires a signature from that key.
+- A few single-use backup codes, stored hashed, can replace a lost or leaked account number.
 
 ### Payments
 
-- Prepaid time, no automatic renewal, nothing stored that needs renewing.
-- Monero and Lightning keep personal data out entirely.
-- Card payments, if ever added, put personal data at the processor. That is a deliberate exception to constraint 1 and should be labelled as one at checkout.
-- Do not claim Monero payments work until they have been tested end to end.
+- **Monero only at launch.** No Lightning and no cards.
+- Handled by **GoXMR Pay** (MIT licensed, https://github.com/SlowBearDigger/GOXMR, `server/pay/`), self-hosted on the primary server. Each order gets its own subaddress, payment is detected by view-key scanning, and RelayWave is told through HMAC-signed webhooks.
+- The server holds a **view-only wallet**. The spend key never touches any RelayWave server, so a full compromise can reveal payments but never move money.
+- Use GoXMR Pay's signed payment addresses, so a compromised gateway cannot swap in another address.
+- Payments credit the account number. RelayWave keeps no record that links a payment to a show beyond "this account has time until this date".
+- Before relying on it: review the pinned GoXMR Pay revision, run it on testnet end to end, and do not describe payments as working until that test passes.
 
-## 2. Storage scope
+## 4. Storage scope
 
 ### What is stored
 
-- Audio, artwork, transcripts and chapter files. No video in the first version.
-- Check the declared type against the file's actual leading bytes on upload.
-- Media is public and content-addressed. Nothing uploaded is private, and the upload screen should say so.
-
-### Limits
-
-- Per-file cap of roughly 300 to 500 MB. The test stack currently allows 2 GB.
-- Per-account quota set by the plan, enforced before the upload is accepted (Blossom BUD-06, `HEAD /upload`).
-- Only public keys linked to an account with paid or trial time may upload. **Today any Nostr key can upload**, which must be fixed before the Blossom port is reachable from anywhere untrusted.
+- Audio, artwork, WebVTT transcripts and JSON chapter files. No video. Built: the Blossom allowlist rules accept only these types.
+- The upload screen says plainly that uploaded media is public.
 - Hash large files in chunks in the browser instead of reading the whole file into memory.
 
-### Abuse
+### Who can upload
 
-Public, content-addressed storage will be abused. Before opening uploads:
-
-- Implement the Blossom report endpoint (BUD-09).
-- Keep a blocklist of hashes that are refused on upload and on mirror.
-- Write down a takedown process and who carries it out.
+- Only main keys linked to an account with paid time. Built today as an operator-managed allowlist (`scripts/uploaders.sh`); payment will add and remove keys automatically.
+- Per-file limit 512 MB. Built.
+- Plan limits (section 8) are enforced before an upload is accepted (Blossom BUD-06, `HEAD /upload`).
 
 ### When paid time runs out
 
-- Feed and media stay up for a grace period (suggested: 30 days).
-- After that, media is deleted. The feed URL keeps answering with the creator's chosen redirect, or a minimal "this show has moved or ended" feed, for at least 12 months.
+1. Media keeps being served for 30 days.
+2. Alerts go out when payment lapses and 7 days before deletion. One-click mirror to another Blossom server and a full download stay available throughout.
+3. After 30 days, media is deleted from RelayWave's servers.
+4. The feed address keeps answering for 12 months: with the creator's redirect if one is set, otherwise a minimal "this show has ended" feed.
 
 ### Cost scale
 
-- 128 kbps audio is about 58 MB per hour. A weekly one-hour show is about 3 GB a year.
-- 10,000 downloads of a one-hour episode is about 576 GB of transfer. Transfer, not storage, is the cost that grows.
-- The project avoids a Cloudflare dependency, so "free egress" offers that rely on it do not apply. Budget transfer explicitly when choosing where media lives.
+- 128 kbps audio is about 58 MB per hour. A weekly one-hour show adds about 3 GB a year; plan 5 GB per show in year one, including a back catalogue.
+- Transfer, not disk, usually sets capacity. 10,000 downloads of a one-hour episode is about 576 GB.
+- Infrastructure is paid in Monero and avoids Cloudflare and Google entirely, so "free egress" offers that depend on them do not apply.
 
-## 3. Moving a show in
+### Growth
 
-1. **Identity.** Create or connect a Nostr key.
-2. **Prove control of the existing feed.** The creator adds a one-time code to the old host as a channel-level `<podcast:txt purpose="verify">` element. Implemented today in `features/feed-claims.mjs`. Transistor and RSS.com document a field for this tag; whether Yellowball exposes one has not been confirmed and should be checked first, since the test feed lives there.
-3. **Fallback proof.** Where a host has no such field, accept the code placed temporarily in the channel description. Record which method was used; treat this one as weaker.
-4. **Respect `podcast:locked`.** If the feed says `yes`, stop and tell the creator to unlock it at the old host. Not implemented today.
-5. **Bind the claim to the show, not the URL.** Key verified claims on the channel's `podcast:guid` when present. Today claims are keyed on the exact URL string, so the same feed at a slightly different URL is a separate claim.
-6. **Claims expire.** Re-verify periodically and let a creator release a claim. Today the first claimant holds a URL forever.
-7. **Private import.** Copy episodes with channel GUID, episode GUIDs and publication dates unchanged. Copy media into Blossom and record each hash. Show the creator a comparison of old and new feeds. Nothing is public yet. Not built.
-8. **Cutover.** The creator sets a 301 redirect at the old host to the new feed. The new feed carries `itunes:new-feed-url` pointing at itself as a backup. Keep both for at least four weeks. RelayWave never redirects a feed it does not host.
+Start on one server with a daily encrypted off-site backup and a tested restore. Add servers in this order, each triggered by disk or monthly transfer passing about 70%:
 
-The interface must not describe import as available until step 7 exists.
+1. a second full copy of the media, with health-checked DNS;
+2. separate storage servers from the app, across providers and countries, with the download redirect choosing a healthy server;
+3. a replicated database and app failover.
 
-## 4. Leaving
+Media hostnames and feed addresses are chosen on day one so that each step is a DNS change, never a feed change.
 
-The exit has to be as easy as the entrance, and it has to keep working after the creator stops paying.
+## 5. Moving a show in
 
-- **Redirect out.** A "Leave" page where the creator enters the new feed URL. RelayWave answers the old feed URL with a 301 and adds `itunes:new-feed-url`. Kept alive at no charge for at least 12 months.
-- **Media.** One action mirrors every file to another Blossom server (BUD-04) and publishes the creator's server list (kind 10063), so apps can find the same hashes elsewhere. A plain download of all files is also offered.
-- **Feed.** The RSS feed is standard and can be imported by any host. `podcast:locked` is the creator's switch, off by default.
-- **Own-domain feed address.** Let creators serve their feed from a domain they control. This is the strongest exit, because listeners never subscribe to a RelayWave address in the first place. Yellowball already offers it.
-- **Identity.** The Nostr key and everything signed with it were never RelayWave's to keep.
+1. **Identity.** Create or connect a main key; optionally add a guardian key and alert accounts.
+2. **Respect `podcast:locked`.** If the source feed says `yes`, stop and tell the creator to unlock it at their current host.
+3. **Prove control of the feed address.** The creator adds a one-time code to their current host as a channel-level `<podcast:txt purpose="verify">`. Built: `features/feed-claims.mjs`.
+4. **Tie the claim to the show only through the Podcast Index.** A claim proves control of one address. It counts for the show's `podcast:guid` only when the Podcast Index lists that same address for that guid. If the addresses differ, the claim is refused with an explanation. If the index cannot be reached, the claim waits. Reason: the guid is self-declared, so anyone can copy a show's feed, guid included, to their own address.
+5. **Claims expire and can be released.** Re-verify periodically; a creator can release a claim.
+6. **Private import.** Episodes keep their channel guid, episode GUIDs and publication dates. Media is copied into Blossom and each hash recorded. The creator reviews a comparison of old and new feeds before anything is public. Not built.
+7. **Cutover.** The creator sets a 301 redirect at the old host. The new feed carries `itunes:new-feed-url` pointing at itself. Both stay for at least four weeks.
 
-## 5. Competitors and pricing
+The interface must not describe import as available until step 6 is built.
 
-Prices were gathered in November 2026 from search summaries and third-party trackers, several of which disagree. Confirm on each host's own pricing page before relying on a figure.
+## 6. Content removal and reports
+
+### What RelayWave can do
+
+Refuse to store or serve a specific file on its own servers, by hash. Nothing else: it cannot edit a feed, unpublish an episode, redirect a show or touch a key. Because files are named by their hash, the creator can serve the same file from any other Blossom server.
+
+- Every block is recorded in a **public log**: the hash, the reason and the date.
+- The creator is told through their alert accounts, with the reason.
+
+### How reports arrive
+
+1. A report form on the site asking only for the file or episode and the reason, with no contact fields.
+2. Blossom's report endpoint (BUD-09), usable from any Nostr key, including a throwaway.
+3. One published legal contact address on RelayWave's own domain. This is the only place RelayWave holds anyone's contact details, and only because they chose to write.
+
+RelayWave keeps only the hash, the reason and the outcome of each report.
+
+### Who decides, and how fast
+
+The operator handles reports, under a published policy:
+
+- **within 24 hours:** material that is clearly illegal everywhere, such as child sexual abuse material, is blocked and reported to the authorities where the law requires it;
+- **within 72 hours:** everything else, including copyright notices and legal requests, is decided, blocked or rejected, and logged.
+
+## 7. Leaving, and if RelayWave shuts down
+
+- **Redirect out.** A "Leave" page sets a 301 to the new feed, plus `itunes:new-feed-url`. It is a delayed action (section 2). The redirect is kept at no charge for at least 12 months, including after payment stops.
+- **Media.** One action mirrors every file to another Blossom server (BUD-04) and publishes the creator's server list (kind 10063). A plain download of all files is also offered.
+- **Feed.** Standard RSS that any host can import. Because show state is signed events on relays, another host can rebuild it without RelayWave.
+- **Own-domain feeds.** Creators can serve their feed from their own domain, pointed at RelayWave with a DNS record. Sign-up recommends it to anyone with a domain. For them, leaving or a shutdown is a DNS change on their side.
+- **Shutdown pledge, published.** At least 90 days' notice; every feed redirected to the destination its creator chooses, or an "ended" notice; and RelayWave's domain kept registered and answering redirects for 2 years after shutdown, with the registration prepaid.
+
+## 8. Pricing
+
+| Plan | Price | Includes |
+| --- | --- | --- |
+| Show | $8 a month, prepaid in Monero | 4 upload hours a month and 200 GB of listener transfer a month (about 3,500 one-hour downloads) |
+| Archive | $3 a month | A finished show kept online, no new uploads |
+
+- Alerts at 80% of either limit.
+- Over the transfer limit, episodes keep playing for the rest of the month; listeners are never cut off. Repeated overage means the creator is asked to move to a higher tier.
+
+Competitor prices gathered in November 2026 from search summaries and third-party trackers, several of which disagree. Confirm on each host's own pricing page before quoting.
 
 | Host | Entry paid price | Metered by | Notes |
 | --- | --- | --- | --- |
-| Yellowball | $7/mo; $3/mo archive | Upload hours | Free tier: 2 h/month, kept 90 days. Unlimited shows, free imports, own-domain feed |
+| Yellowball | $7/mo; $3/mo archive | Upload hours | Free tier: 2 h/month, kept 90 days. Own-domain feed |
 | Buzzsprout | $12 to $18/mo | Upload hours | Free tier: 2 h/month, kept 90 days |
 | RSS.com | about $15 to $20/mo | Unlimited audio | Repriced during 2026 |
 | Podbean | $9 to $12/mo, annual | Unlimited audio | |
 | Libsyn | $7 to $12/mo | Upload volume | |
 | Captivate | $17 to $19/mo | Downloads | |
 | Transistor | $19/mo | Downloads | |
-| Fountain for Podcasters | $25/mo; $50 Pro | Per podcast | Closest rival: RSS, Lightning and Nostr |
+| Fountain for Podcasters | $25/mo; $50 Pro | Per podcast | RSS, Lightning and Nostr |
 | Spotify for Creators | Free | Nothing | Takes 50% of dynamic ad revenue |
 
-Proposed starting point, to be tested against real transfer costs:
+RelayWave is not the cheapest. It sells on no personal data, ownership proven by the creator's own key, guardian-key protection, and an exit that keeps working after payment stops or RelayWave closes.
 
-- **Free:** ownership check and private import preview.
-- **One flat plan, about $5/month:** prepaid, with a monthly upload-hour allowance.
-- **Archive, $2 to $3/month:** keeps a finished show online with no new uploads.
+## 9. What to build, in order
 
-What RelayWave offers that the table does not: no email at signup, an ownership proof signed by the creator's own key, and an exit that is guaranteed after payment stops. No host above combines all three.
+| Order | Piece | Depends on |
+| --- | --- | --- |
+| 1 | Own domain, HTTPS, separate app and media hostnames; `TEST_MODE` off | Nothing |
+| 2 | Encrypted off-site backup and a tested restore | 1 |
+| 3 | Signed show state: server renders only signed events, publishes to relays | 1 |
+| 4 | Delayed-action queue: guardian key, cancellation, dispute freeze | 3 |
+| 5 | Alerts: NIP-17 messages, public notices, security feed | 3 |
+| 6 | Relay accepts only account keys (NIP-42) | 1 |
+| 7 | Accounts, account numbers, backup codes | 1 |
+| 8 | GoXMR Pay, self-hosted, view-only wallet, tested on testnet | 7 |
+| 9 | Plan limits, quotas, 30-day lapse handling | 7, 8 |
+| 10 | Hash blocklist, public log, report form, BUD-09, published policy | 1 |
+| 11 | Podcast Index check on claims; claim expiry and release | Nothing |
+| 12 | Leave page, mirror and download, own-domain feeds, shutdown pledge | 3, 4 |
+| 13 | Private import | 11 |
+| 14 | Second media server and health-checked DNS | 2 |
 
-## 6. Open decisions
-
-1. Lost-key policy: no recovery, or account-number re-pointing with a waiting period (section 1).
-2. Whether card payments are ever accepted, given constraint 1.
-3. Where media lives in the distributed version, and who pays for transfer.
-4. The flat price, once transfer cost per show is measured.
-5. Who handles takedown reports, and how they are reached without collecting reporter data.
+Items 3 to 5 change how the server stores and renders a show, not only how it looks; they are the largest pieces of work.
 
 ## References
 
-- Podcast namespace, `podcast:txt`: https://github.com/Podcastindex-org/podcast-namespace/blob/main/docs/tags/txt.md
-- Podcast namespace, `podcast:locked`: https://github.com/Podcastindex-org/podcast-namespace/blob/main/docs/tags/locked.md
-- Blossom specification (BUD-01 to BUD-12): https://github.com/hzrd149/blossom
+- Podcast namespace: https://github.com/Podcastindex-org/podcast-namespace
+- Nostr NIPs: https://github.com/nostr-protocol/nips
+- Blossom: https://github.com/hzrd149/blossom
+- GoXMR Pay: https://github.com/SlowBearDigger/GOXMR
 - Apple, changing hosting providers: https://podcasters.apple.com/support/3965-how-to-change-hosting-providers
-- Mullvad, account recovery: https://mullvad.net/account/recover/
-- Yellowball pricing: https://yellowball.fm/pricing
-- Fountain for Podcasters launch: https://podnews.net/update/fountain-for-podcasters
+- Protocol notes for this repo: `.claude/skills/podcast-decentralised-nostr/reference.md`
