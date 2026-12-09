@@ -157,3 +157,13 @@ The Blossom server is closed by default: nobody can upload until you allow their
 `add-test-identity` allows the dashboard's "Test identity". Anyone who can reach the dashboard can sign as that identity, so it reopens uploads to everyone on your LAN; use it for testing only.
 
 Allowed identities can upload audio, images, WebVTT transcripts and JSON chapter files, up to 512 MB per file. Everything else is refused. Reading and downloading media is not restricted, and media uploaded before this change is kept. There is no per-identity storage quota yet; an allowed identity can still fill the disk.
+
+## Claude Code skills
+
+This repository includes project skills for Claude Code in `.claude/skills/`:
+
+- `podcast-decentralised-nostr`: the platform engineer. Podcasting 2.0, Nostr, Blossom, replication and the self-run CDN, with the project's rules (no Cloudflare or Google, no personal data, keys stay with the user, Monero-paid infrastructure). Protocol notes are in its `reference.md`.
+- `grill-me`: interviews you about a plan one question at a time until every decision is made.
+- `customer-experience`: reviews flows and copy from the point of view of creators and listeners.
+
+Claude Code picks them up automatically in this directory, or you can call one by name, for example `/grill-me`.
